@@ -26,8 +26,20 @@ PULL_QUERY = """
 """.strip()
 
 
+def _retry_after_seconds(resp, fallback):
+    raw = resp.headers.get("Retry-After")
+    if raw:
+        try:
+            return max(1.0, float(raw))
+        except ValueError:
+            pass
+    return fallback
+
+
 def post_with_retry(url, payload, headers, timeout=60, allow_redirects=True, retries=3):
-    for attempt in range(retries):
+    transient = 0
+    rate_hits = 0
+    while True:
         resp = requests.post(
             url,
             json=payload,
@@ -35,12 +47,16 @@ def post_with_retry(url, payload, headers, timeout=60, allow_redirects=True, ret
             allow_redirects=allow_redirects,
             timeout=timeout,
         )
-        if resp.status_code in (429, 502, 503, 504) and attempt < retries - 1:
-            wait = 5 * (attempt + 1)
+        if resp.status_code == 429 and rate_hits < 6:
+            rate_hits += 1
+            wait = _retry_after_seconds(resp, min(60.0, 10.0 * rate_hits))
             time.sleep(wait)
             continue
+        if resp.status_code in (502, 503, 504) and transient < retries - 1:
+            transient += 1
+            time.sleep(5 * transient)
+            continue
         return resp
-    return resp
 
 
 def resolve_peer_and_query(graph, token, page_title):
